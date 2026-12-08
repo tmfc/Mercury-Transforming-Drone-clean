@@ -11,7 +11,7 @@
 | 电源 `+` / `−` | 独立 14.4 V 直流电源。按电机与电源规格选择供电线、端子和保险丝；台架测试应使用限流电源和随手可及的断电开关。 |
 | `PWM` | `PB10`，板上 `JP2-28`，`TIM2_CH3 / AF1`。 |
 | `BRK`（部分标注写作 `BKR`） | `PB11`，板上 `JP2-29`，GPIO。 |
-| `CW/CCW` | `PB12`，板上 `JP1-22`，GPIO。 |
+| `CW/CCW` | `PB12`，板上 `JP1-24`，GPIO。 |
 
 电机电源负极直接回电源，再单独引信号地到 STM32 `GND`。杜邦线和洞洞板只走控制信号，不走电机供电电流。STM32 由板载 `USB UART` 口连接电脑并供电，**不得把电机的 14.4 V 接入开发板**。排针编号见[开发板官方原理图](https://raw.githubusercontent.com/openedv/M144Z-M4-Mini-Board-STM32F407/master/1_docs/1_sch/ATK-DNM144Z-M4_STM32F407.pdf)，以板上 1 脚标记为准。
 
