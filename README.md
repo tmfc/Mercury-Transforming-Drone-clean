@@ -26,6 +26,7 @@
 - [软件安装与运行](#软件安装与运行)
 - [STM32 履带电机控制台架记录](STM32-Motor-Control.md)
 - [PX4 UART4 → STM32：CH6 / CH12 双路减速电机接线与配置](Autonomy%20Software/STM32TrackMotor/README.md)
+- [STM32F103C8T6 黑板：B8/B9 双路测试、代码与接线](Autonomy%20Software/STM32TrackMotor/F103.md)
 - [中文资料与本地化约定](#中文资料与本地化约定)
 - [许可证](#许可证)
 

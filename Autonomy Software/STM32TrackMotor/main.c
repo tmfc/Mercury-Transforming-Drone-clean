@@ -1,43 +1,38 @@
-#include "rc_drive.h"
+#include "motor_hw.h"
 #include "mavlink_rx.h"
 
-#define REG(base, offset) (*(volatile uint32_t *)((base) + (offset)))
-#define BIT(n) (UINT32_C(1) << (n))
-#define RCC   UINT32_C(0x40023800)
-#define GPIOA UINT32_C(0x40020000)
-#define GPIOB UINT32_C(0x40020400)
-#define GPIOC UINT32_C(0x40020800)
-#define TIM2  UINT32_C(0x40000000)
-#define TIM5  UINT32_C(0x40000c00)
-#define UART4 UINT32_C(0x40004c00)
-
 enum {
-    GPIO_MODER = 0x00, GPIO_PUPDR = 0x0c, GPIO_BSRR = 0x18,
-    GPIO_AFRL = 0x20, GPIO_AFRH = 0x24,
-    TIM_CR1 = 0x00, TIM_EGR = 0x14, TIM_CCMR1 = 0x18, TIM_CCMR2 = 0x1c, TIM_CCER = 0x20,
-    TIM_CNT = 0x24, TIM_PSC = 0x28, TIM_ARR = 0x2c, TIM_CCR1 = 0x34, TIM_CCR3 = 0x3c,
-    UART_SR = 0x00, UART_DR = 0x04, UART_BRR = 0x08, UART_CR1 = 0x0c,
-    UART_RXNE = BIT(5), UART_ERROR = 0x0f,
-    UART_RX_PIN = 1,
-    MOTOR1_PWM = 10, MOTOR1_BRK = 11, MOTOR1_DIR = 12, /* PB10/PB11/PB12 */
-    MOTOR2_PWM = 15, MOTOR2_BRK = 0, MOTOR2_DIR = 1,   /* PA15/PC0/PC1 */
-    UART_BAUD = 115200, UART_FRAME_GAP_US = 5000,
-    PWM_COUNTS = 16000,
     PWM_SETTLE_US = 3000,
     DIRECTION_SETTLE_US = 100000,
     REVERSAL_BRAKE_US = 1000000, /* Unloaded bench interval; no shaft-speed feedback. */
 };
 
-typedef struct {
-    uint32_t gpio, brk, dir;
-    unsigned ccr;
-} MotorPins;
+#ifdef F103_BUTTON
+#include "f103_button.h"
+#else
+#define STACK_TOP UINT32_C(0x20020000)
+#define RCC   UINT32_C(0x40023800)
+#define GPIOA UINT32_C(0x40020000)
+#define GPIOB UINT32_C(0x40020400)
+#define GPIOC UINT32_C(0x40020800)
+#define TIM5  UINT32_C(0x40000c00)
+#define RECEIVE_UART UINT32_C(0x40004c00)
+
+enum {
+    GPIO_MODER = 0x00, GPIO_PUPDR = 0x0c, GPIO_BSRR = 0x18,
+    GPIO_AFRL = 0x20, GPIO_AFRH = 0x24,
+    UART_RX_PIN = 1,
+    MOTOR1_PWM = 10, MOTOR1_BRK = 11, MOTOR1_DIR = 12, /* PB10/PB11/PB12 */
+    MOTOR2_PWM = 15, MOTOR2_BRK = 0, MOTOR2_DIR = 1,   /* PA15/PC0/PC1 */
+    PWM_COUNTS = 16000,
+};
 
 /* Order matches the RC calibration table: CH6, then CH12. */
 static const MotorPins motor_pins[RC_DRIVE_COUNT] = {
     {GPIOB, BIT(MOTOR1_BRK), BIT(MOTOR1_DIR), TIM_CCR3},
     {GPIOC, BIT(MOTOR2_BRK), BIT(MOTOR2_DIR), TIM_CCR1},
 };
+#endif
 
 typedef struct {
     uint32_t pwm_started_us, direction_at_us, braked_at_us;
@@ -46,10 +41,14 @@ typedef struct {
     bool reverse, direction_settling, reversal_wait;
 } Motor;
 
+#ifndef F103_BUTTON
 static void gpio_mode(uint32_t port, unsigned pin, unsigned mode) {
     const unsigned shift = 2u * pin;
     REG(port, GPIO_MODER) = (REG(port, GPIO_MODER) & ~(3u << shift)) | (mode << shift);
 }
+#endif
+
+static uint32_t clock_us(uint32_t previous);
 
 static void motor_stop(const MotorPins *pins) {
     REG(pins->gpio, GPIO_BSRR) = pins->brk << 16;
@@ -71,7 +70,7 @@ static void motor_step(const MotorPins *pins, Motor *motor, int demand, uint32_t
     if (motor->phase != STOPPED && (demand == 0 || reverse != motor->reverse)) {
         motor_stop(pins);
         if (motor->phase == RUNNING) {
-            motor->braked_at_us = REG(TIM5, TIM_CNT);
+            motor->braked_at_us = clock_us(now_us);
             motor->reversal_wait = true;
         }
         motor->phase = STOPPED;
@@ -83,11 +82,11 @@ static void motor_step(const MotorPins *pins, Motor *motor, int demand, uint32_t
         if (reverse != motor->reverse) {
             motor->reverse = reverse;
             REG(pins->gpio, GPIO_BSRR) = reverse ? pins->dir : pins->dir << 16;
-            motor->direction_at_us = REG(TIM5, TIM_CNT);
+            motor->direction_at_us = clock_us(now_us);
             motor->direction_settling = true;
         }
         motor_pwm_set(pins, motor, demand);
-        motor->pwm_started_us = REG(TIM5, TIM_CNT);
+        motor->pwm_started_us = clock_us(now_us);
         motor->phase = PWM_SETTLING;
     } else {
         if (demand != motor->applied) motor_pwm_set(pins, motor, demand);
@@ -99,6 +98,7 @@ static void motor_step(const MotorPins *pins, Motor *motor, int demand, uint32_t
     }
 }
 
+#ifndef F103_BUTTON
 static void init_hardware(void) {
     /* Hardware reset selects 16 MHz HSI and undivided AHB/APB1. */
     REG(RCC, 0x30) |= BIT(0) | BIT(1) | BIT(2); /* GPIOA, GPIOB, GPIOC */
@@ -128,16 +128,25 @@ static void init_hardware(void) {
     REG(GPIOA, GPIO_PUPDR) |= 1u << (2u * UART_RX_PIN); /* UART idle is high. */
     REG(GPIOA, GPIO_AFRL) |= 8u << (4u * UART_RX_PIN); /* PA1 AF8: UART4_RX. */
     gpio_mode(GPIOA, UART_RX_PIN, 2);
-    REG(UART4, UART_BRR) = (16000000u + UART_BAUD / 2u) / UART_BAUD;
-    REG(UART4, UART_CR1) = BIT(13) | BIT(2); /* UART enabled, receive only, 8N1. */
+    REG(RECEIVE_UART, UART_BRR) = (16000000u + UART_BAUD / 2u) / UART_BAUD;
+    REG(RECEIVE_UART, UART_CR1) = BIT(13) | BIT(2); /* UART enabled, receive only, 8N1. */
     REG(TIM5, TIM_PSC) = 16 - 1; /* Free-running 32-bit timer, 1 us per count. */
     REG(TIM5, TIM_ARR) = UINT32_MAX;
     REG(TIM5, TIM_EGR) = BIT(0);
     REG(TIM5, TIM_CR1) = BIT(0);
 }
 
+static uint32_t clock_us(uint32_t previous) {
+    (void)previous;
+    return REG(TIM5, TIM_CNT);
+}
+#endif
+
 _Noreturn static void fault(void) {
     for (unsigned i = 0; i < RC_DRIVE_COUNT; ++i) motor_stop(&motor_pins[i]);
+#ifdef F103_BUTTON
+    KEY_MAGIC = 0;
+#endif
     for (;;) {}
 }
 
@@ -148,6 +157,14 @@ _Noreturn void reset(void) {
     MavlinkRx rx;
     mavlink_rx_reset(&rx);
     uint32_t last_byte_us = 0;
+    uint32_t now_us = 0;
+#ifdef F103_BUTTON
+    now_us = clock_us(now_us);
+    BenchButton keys[BUTTON_COUNT];
+    for (unsigned i = 0; i < BUTTON_COUNT; ++i)
+        keys[i] = (BenchButton){.edge_at = now_us}; /* Qualify release from initialization. */
+    bool local_button = true;
+#endif
     Motor motors[RC_DRIVE_COUNT];
     for (unsigned i = 0; i < RC_DRIVE_COUNT; ++i) {
         motors[i].phase = STOPPED;
@@ -156,18 +173,25 @@ _Noreturn void reset(void) {
         motors[i].reversal_wait = false;
     }
     for (;;) {
-        const uint32_t now_us = REG(TIM5, TIM_CNT);
+        now_us = clock_us(now_us);
         rc_drive_expire(&rc, now_us);
-        const uint32_t status = REG(UART4, UART_SR);
+        const uint32_t status = REG(RECEIVE_UART, UART_SR);
         if (status & (UART_RXNE | UART_ERROR)) {
-            const uint8_t byte = (uint8_t)REG(UART4, UART_DR); /* SR then DR clears errors. */
+            const uint8_t byte = (uint8_t)REG(RECEIVE_UART, UART_DR); /* SR then DR clears errors. */
             if (status & UART_ERROR) {
                 mavlink_rx_reset(&rx);
                 rc_drive_lost(&rc);
             } else {
                 if (now_us - last_byte_us >= UART_FRAME_GAP_US) mavlink_rx_reset(&rx);
                 last_byte_us = now_us;
-                switch (mavlink_rx_feed(&rx, byte)) {
+                const enum MavlinkMessage message = mavlink_rx_feed(&rx, byte);
+#ifdef F103_BUTTON
+                if (local_button && message != MAV_NONE) {
+                    local_button = false; /* Never fall back to a held button on link loss. */
+                    KEY_MAGIC = 0;
+                }
+#endif
+                switch (message) {
                 case MAV_SYS_STATUS:
                     rc_drive_health(&rc, rx.payload, rx.header[0], now_us);
                     break;
@@ -180,13 +204,17 @@ _Noreturn void reset(void) {
             }
         }
         for (unsigned i = 0; i < RC_DRIVE_COUNT; ++i) {
-            motor_step(&motor_pins[i], &motors[i], rc.axis[i].demand, now_us);
+            int demand = rc.axis[i].demand;
+#ifdef F103_BUTTON
+            if (local_button) demand = button_step(keys, i, now_us);
+#endif
+            motor_step(&motor_pins[i], &motors[i], demand, now_us);
         }
     }
 }
 
 __attribute__((section(".vectors"), used))
 static const uintptr_t vectors[16] = {
-    0x20020000u, (uintptr_t)reset,
+    STACK_TOP, (uintptr_t)reset,
     [2 ... 15] = (uintptr_t)fault,
 };
