@@ -26,14 +26,19 @@ typedef struct {
     uint32_t health_at_us;
     uint32_t sample_at_us;
     uint32_t sample_boot_ms;
+    uint32_t restart_boot_ms;
     RcAxis axis[RC_DRIVE_COUNT];
     bool healthy;
     bool have_sample;
+    bool have_timestamp;
+    bool restarting;
 } RcDrive;
 
 static inline void rc_drive_lost(RcDrive *rc) {
+    /* Keep the timestamp watermark, not the lease or neutral qualification. */
     rc->healthy = false;
     rc->have_sample = false;
+    rc->restarting = false;
     for (unsigned i = 0; i < RC_DRIVE_COUNT; ++i) rc->axis[i] = (RcAxis){0};
 }
 
@@ -45,6 +50,11 @@ static inline void rc_drive_health(RcDrive *rc, const uint8_t *data, unsigned le
     }
     rc->health_at_us = now_us;
     rc->healthy = true;
+}
+
+static inline uint32_t rc_u32(const uint8_t *data) {
+    return data[0] | ((uint32_t)data[1] << 8) |
+           ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
 }
 
 static inline int rc_drive_percent(const RcCalibration *cal, unsigned pulse_us) {
@@ -80,24 +90,40 @@ static inline void rc_axis_sample(RcAxis *axis, const RcCalibration *cal, const 
     }
 }
 
+static inline bool rc_drive_new_timestamp(RcDrive *rc, uint32_t boot_ms) {
+    if (rc->have_timestamp) {
+        const uint32_t elapsed_ms = boot_ms - rc->sample_boot_ms;
+        if (elapsed_ms == 0) {
+            rc->restarting = false;
+            return false;
+        }
+        if (elapsed_ms > INT32_MAX) { /* Ordinary uint32_t wrap still advances. */
+            /* A rollback brakes immediately. Keep the old watermark until a
+             * new SYS_STATUS and a strictly advancing, lower clock confirm a restart. */
+            if (rc->restarting && boot_ms == rc->restart_boot_ms) return false;
+            if (!rc->restarting || !rc->healthy || boot_ms < rc->restart_boot_ms ||
+                boot_ms > rc->sample_boot_ms) {
+                rc_drive_lost(rc);
+                rc->restart_boot_ms = boot_ms;
+                rc->restarting = boot_ms < rc->sample_boot_ms;
+                return false;
+            }
+        }
+    }
+    rc->restarting = false;
+    rc->sample_boot_ms = boot_ms;
+    rc->have_timestamp = true;
+    return true;
+}
+
 static inline void rc_drive_sample(RcDrive *rc, const uint8_t *data, unsigned len, uint32_t now_us) {
-    if (!rc->healthy) return;
-    /* Explicit RSSI=0 invalidates the shared link; RSSI=255 is unknown. */
-    if (len < 42 || data[41] == 0) {
+    /* PX4 RC_CHANNELS omits receiver failsafe flags. RSSI=255 is unknown;
+     * RSSI=0 (also trimmed in MAVLink 2) or no channels invalidates the link. */
+    if (len < 42 || data[40] == 0 || data[41] == 0) {
         rc_drive_lost(rc);
         return;
     }
-    const uint32_t boot_ms = data[0] | ((uint32_t)data[1] << 8) |
-                             ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
-    if (rc->have_sample) {
-        const uint32_t elapsed_ms = boot_ms - rc->sample_boot_ms;
-        if (elapsed_ms == 0) return; /* A repeated sample cannot qualify start or renew the timeout. */
-        if (elapsed_ms > INT32_MAX) {
-            rc_drive_lost(rc); /* Flight controller restarted or timestamps went backwards. */
-            return;
-        }
-    }
-    rc->sample_boot_ms = boot_ms;
+    if (!rc_drive_new_timestamp(rc, rc_u32(data)) || !rc->healthy) return;
     rc->sample_at_us = now_us;
     rc->have_sample = true;
 
@@ -111,8 +137,8 @@ static inline void rc_drive_sample(RcDrive *rc, const uint8_t *data, unsigned le
 }
 
 static inline void rc_drive_expire(RcDrive *rc, uint32_t now_us) {
-    if (rc->healthy && (now_us - rc->health_at_us >= RC_HEALTH_TIMEOUT_US ||
-                        (rc->have_sample && now_us - rc->sample_at_us >= RC_SAMPLE_TIMEOUT_US))) {
+    if ((rc->healthy && now_us - rc->health_at_us >= RC_HEALTH_TIMEOUT_US) ||
+        (rc->have_sample && now_us - rc->sample_at_us >= RC_SAMPLE_TIMEOUT_US)) {
         rc_drive_lost(rc);
     }
 }

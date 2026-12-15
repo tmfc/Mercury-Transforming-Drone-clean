@@ -14,8 +14,9 @@ typedef struct {
     uint16_t offset;
     uint16_t crc;
     uint8_t header_len;
+    bool crc_low_ok;
     uint8_t header[9];
-    uint8_t payload[42];  /* Only the prefix used by these two messages. */
+    uint8_t payload[42];  /* Only the prefix used by the receiver. */
     enum MavlinkMessage type;
 } MavlinkRx;
 
@@ -29,14 +30,17 @@ static inline void mavlink_rx_reset(MavlinkRx *rx) {
     rx->header_len = 0;
 }
 
+static inline void mavlink_rx_start(MavlinkRx *rx, uint8_t byte) {
+    if (byte != 0xfe && byte != 0xfd) return;
+    rx->header_len = byte == 0xfe ? 5 : 9;
+    rx->offset = 0;
+    rx->crc = 0xffff;
+}
+
 /* PX4's default IDs: vehicle 1, autopilot component 1. This is a dedicated UART. */
 static inline enum MavlinkMessage mavlink_rx_feed(MavlinkRx *rx, uint8_t byte) {
     if (!rx->header_len) {
-        if (byte == 0xfe || byte == 0xfd) {
-            rx->header_len = byte == 0xfe ? 5 : 9;
-            rx->offset = 0;
-            rx->crc = 0xffff;
-        }
+        mavlink_rx_start(rx, byte);
         return MAV_NONE;
     }
 
@@ -66,11 +70,17 @@ static inline enum MavlinkMessage mavlink_rx_feed(MavlinkRx *rx, uint8_t byte) {
     } else if (slot == len && rx->type != MAV_NONE) {
         /* CRC extras from MAVLink common.xml: SYS_STATUS=124, RC_CHANNELS=118. */
         rx->crc = mavlink_crc_byte(rx->crc, rx->type == MAV_SYS_STATUS ? 124 : 118);
-        if ((uint8_t)rx->crc != byte) rx->type = MAV_NONE;
+        rx->crc_low_ok = (uint8_t)rx->crc == byte;
     } else if (slot == len + 1u + (v2 && (rx->header[1] & 1u) ? 13u : 0u)) {
         /* Signed frames are not accepted, but their signature is still consumed. */
         mavlink_rx_reset(rx);
-        if (byte == (rx->crc >> 8)) return rx->type;
+        if (rx->type == MAV_NONE) return MAV_NONE;
+        if (byte != (rx->crc >> 8)) {
+            /* A lost CRC high byte may put the next frame's magic here. */
+            mavlink_rx_start(rx, byte);
+            return MAV_NONE;
+        }
+        return rx->crc_low_ok ? rx->type : MAV_NONE;
     }
     return MAV_NONE;
 }

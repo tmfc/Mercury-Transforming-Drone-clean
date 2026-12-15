@@ -5,6 +5,7 @@ enum {
     PWM_SETTLE_US = 3000,
     DIRECTION_SETTLE_US = 100000,
     REVERSAL_BRAKE_US = 1000000, /* Unloaded bench interval; no shaft-speed feedback. */
+    STARTUP_INHIBIT_US = REVERSAL_BRAKE_US + DIRECTION_SETTLE_US,
 };
 
 #ifdef F103_BUTTON
@@ -89,7 +90,11 @@ static void motor_step(const MotorPins *pins, Motor *motor, int demand, uint32_t
         motor->pwm_started_us = clock_us(now_us);
         motor->phase = PWM_SETTLING;
     } else {
-        if (demand != motor->applied) motor_pwm_set(pins, motor, demand);
+        if (demand != motor->applied) {
+            motor_pwm_set(pins, motor, demand);
+            /* The new compare takes effect on the next timer update, not on write. */
+            if (motor->phase == PWM_SETTLING) motor->pwm_started_us = clock_us(now_us);
+        }
         if (motor->phase == PWM_SETTLING && !motor->direction_settling &&
             now_us - motor->pwm_started_us >= PWM_SETTLE_US) {
             REG(pins->gpio, GPIO_BSRR) = pins->brk;
@@ -153,16 +158,17 @@ _Noreturn static void fault(void) {
 _Noreturn void reset(void) {
     init_hardware();
     RcDrive rc;
+    rc.have_timestamp = false;
     rc_drive_lost(&rc);
+    bool startup = true; /* After reset the previous shaft direction is unknown. */
     MavlinkRx rx;
     mavlink_rx_reset(&rx);
     uint32_t last_byte_us = 0;
     uint32_t now_us = 0;
 #ifdef F103_BUTTON
-    now_us = clock_us(now_us);
     BenchButton keys[BUTTON_COUNT];
     for (unsigned i = 0; i < BUTTON_COUNT; ++i)
-        keys[i] = (BenchButton){.edge_at = now_us}; /* Qualify release from initialization. */
+        keys[i] = (BenchButton){.edge_at = STARTUP_INHIBIT_US};
     bool local_button = true;
 #endif
     Motor motors[RC_DRIVE_COUNT];
@@ -174,6 +180,7 @@ _Noreturn void reset(void) {
     }
     for (;;) {
         now_us = clock_us(now_us);
+        if (startup && now_us >= STARTUP_INHIBIT_US) startup = false;
         rc_drive_expire(&rc, now_us);
         const uint32_t status = REG(RECEIVE_UART, UART_SR);
         if (status & (UART_RXNE | UART_ERROR)) {
@@ -191,6 +198,8 @@ _Noreturn void reset(void) {
                     KEY_MAGIC = 0;
                 }
 #endif
+                /* Takeover is permanent even during the hold, but never queue a start. */
+                if (startup) continue;
                 switch (message) {
                 case MAV_SYS_STATUS:
                     rc_drive_health(&rc, rx.payload, rx.header[0], now_us);
@@ -203,6 +212,7 @@ _Noreturn void reset(void) {
                 }
             }
         }
+        if (startup) continue;
         for (unsigned i = 0; i < RC_DRIVE_COUNT; ++i) {
             int demand = rc.axis[i].demand;
 #ifdef F103_BUTTON

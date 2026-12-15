@@ -13,8 +13,8 @@ from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_XPSR, UC_
 
 DEFAULT_IMAGE = Path(__file__).parent / "build" / "f103-button.bin"
 FLASH, SRAM = 0x08000000, 0x20000000
-MAILBOX_MAGIC, MAILBOX_COMMAND = 0x20004FF8, 0x20004FFC
-MAGIC = 0x364B5442
+MAILBOX_EPOCH, MAILBOX_MAGIC, MAILBOX_COMMAND = 0x20004FF4, 0x20004FF8, 0x20004FFC
+MAGIC = 0x364B3242
 GPIOA, GPIOB = 0x40010800, 0x40010C00
 ODR, BSRR, BRR = 0x0C, 0x10, 0x14
 TIM2, TIM3 = 0x40000000, 0x40000400
@@ -36,20 +36,31 @@ REVERSE_25 = MotorOutput(6000, True, True)
 
 
 class Board:
-    def __init__(self, image):
+    model = UC_CPU_ARM_CORTEX_M3
+    stack_top = 0x20004FF0
+    ram_size = 20 * 1024
+    uart = USART1
+    timer = TIM3
+    timer_mask = 0xFFFF
+    gpio_base = 0x40010000
+    odr, bsrr, brr = ODR, BSRR, BRR
+
+    def __init__(self, image, *, sram=None):
         stack, reset = struct.unpack_from("<II", image)
         base = SRAM if SRAM <= reset - 1 < SRAM + len(image) else FLASH
-        if stack != MAILBOX_MAGIC or not reset & 1 or not base <= reset - 1 < base + len(image):
-            raise ValueError(f"not an F103 button image: initial SP={stack:#010x}, reset={reset:#010x}")
+        if stack != self.stack_top or not reset & 1 or not base <= reset - 1 < base + len(image):
+            raise ValueError(f"unexpected image: initial SP={stack:#010x}, reset={reset:#010x}")
 
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
-        self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M3)
+        self.cpu.ctl_set_cpu_model(self.model)
         self.cpu.mem_map(FLASH, 64 * 1024)
-        self.cpu.mem_map(SRAM, 20 * 1024)
-        self.cpu.mem_map(0x40000000, 0x10000)
-        self.gpio_page = bytearray(0x1000)  # AFIO/GPIOA/GPIOB, including BSRR side effects.
-        self.cpu.mmio_map(0x40010000, len(self.gpio_page), self.gpio_read, None, self.gpio_write, None)
-        self.cpu.mem_map(0x40011000, 0x13000)
+        self.cpu.mem_map(SRAM, self.ram_size)
+        if sram is not None:
+            self.cpu.mem_write(SRAM, bytes(sram))
+        self.cpu.mem_map(0x40000000, self.gpio_base - 0x40000000)
+        self.gpio_page = bytearray(0x1000)
+        self.cpu.mmio_map(self.gpio_base, len(self.gpio_page), self.gpio_read, None, self.gpio_write, None)
+        self.cpu.mem_map(self.gpio_base + 0x1000, 0x40024000 - self.gpio_base - 0x1000)
         self.cpu.mem_write(base, image)
         self.cpu.reg_write(UC_ARM_REG_SP, stack)
         self.cpu.reg_write(UC_ARM_REG_XPSR, 1 << 24)  # Reset into Thumb state.
@@ -59,16 +70,18 @@ class Board:
         self.key_seq = 0
         self.frame_seq = 0
         self.published_with = []
-        self.set_button(False)  # PA8 starts high; no press at reset.
-        self.write(USART1, 0xC0)  # TXE and TC, no incoming byte.
-        self.write(MAILBOX_COMMAND, 0xFFFF0001)  # Stale pressed command from before reset.
+        self.init_board()
+        self.write(self.uart, 0xC0)  # TXE and TC, no incoming byte.
+        self.cpu.hook_add(UC_HOOK_MEM_READ, self.uart_poll, begin=self.uart, end=self.uart)
+        self.cpu.hook_add(UC_HOOK_MEM_READ, self.uart_read, begin=self.uart + 4, end=self.uart + 4)
+        self.advance(2)
+
+    def init_board(self):
+        self.set_button(False)
         for port in (GPIOA, GPIOB):
             self.write(port, 0x44444444)  # CRL/CRH reset to floating inputs.
             self.write(port + 4, 0x44444444)
-        self.cpu.hook_add(UC_HOOK_MEM_READ, self.uart_poll, begin=USART1, end=USART1)
-        self.cpu.hook_add(UC_HOOK_MEM_READ, self.uart_read, begin=USART1 + 4, end=USART1 + 4)
         self.cpu.hook_add(UC_HOOK_MEM_WRITE, self.magic_write, begin=MAILBOX_MAGIC, end=MAILBOX_MAGIC)
-        self.advance(2)
 
     def read(self, address):
         return struct.unpack("<I", self.cpu.mem_read(address, 4))[0]
@@ -82,10 +95,10 @@ class Board:
     def gpio_write(self, _cpu, offset, size, value, _data):
         self.gpio_page[offset:offset + size] = value.to_bytes(size, "little")
         register = offset % 0x400
-        if offset >= 0x800 and register in (BSRR, BRR):
-            latch = offset - register + ODR
+        if register in (self.bsrr, self.brr):
+            latch = offset - register + self.odr
             odr = self.gpio_read(None, latch, 4, None)
-            odr = (odr & ~(value >> 16)) | (value & 0xffff) if register == BSRR else odr & ~value
+            odr = (odr & ~(value >> 16)) | (value & 0xffff) if register == self.bsrr else odr & ~value
             self.gpio_page[latch:latch + 4] = odr.to_bytes(4, "little")
 
     def uart_poll(self, cpu, _access, _address, _size, _value, _data):
@@ -94,7 +107,7 @@ class Board:
             cpu.emu_stop()
 
     def uart_read(self, _cpu, _access, _address, _size, _value, _data):
-        self.write(USART1, 0xC0)  # Reading DR after SR consumes RXNE.
+        self.write(self.uart, 0xC0)  # Reading DR after SR consumes RXNE.
 
     def magic_write(self, _cpu, _access, _address, _size, value, _data):
         if value == MAGIC:
@@ -107,8 +120,8 @@ class Board:
             step = min(duration_us, 1000)
             duration_us -= step
             self.time_us += step
-            if self.read(TIM3) & 1:
-                self.write(TIM3 + 0x24, self.time_us & 0xFFFF)
+            if self.read(self.timer) & 1:
+                self.write(self.timer + 0x24, self.time_us & self.timer_mask)
             self.polls = 0
             self.cpu.emu_start(self.cpu.reg_read(UC_ARM_REG_PC) | 1, 0, count=8000)
             if self.polls != 3:
@@ -122,7 +135,7 @@ class Board:
 
     def key_word(self, pressed):
         self.key_seq += 1
-        self.write(MAILBOX_COMMAND, (self.key_seq << 1) | pressed)
+        self.write(MAILBOX_COMMAND, self.read(MAILBOX_EPOCH) << 8 | (self.key_seq & 127) << 1 | pressed)
 
     def hold_key(self, pressed, duration_ms):
         while duration_ms:
@@ -131,8 +144,12 @@ class Board:
             self.advance(step)
             duration_ms -= step
 
-    def send(self, msg_id, payload, *, corrupt=False):
-        header = bytes((len(payload), self.frame_seq, 1, 1, msg_id))
+    def send(self, msg_id, payload, *, corrupt=False, v2=False, truncate=0, sysid=1, compid=1, signature=None):
+        if v2:
+            payload = payload.rstrip(b"\0") or b"\0"
+            header = bytes((len(payload), int(signature is not None), 0, self.frame_seq, sysid, compid, msg_id, 0, 0))
+        else:
+            header = bytes((len(payload), self.frame_seq, sysid, compid, msg_id))
         self.frame_seq = (self.frame_seq + 1) & 0xFF
         crc = 0xFFFF
         extra = {SYS_STATUS: 124, RC_CHANNELS: 118}[msg_id]
@@ -142,22 +159,27 @@ class Board:
                 crc = (crc >> 1) ^ (0x8408 if crc & 1 else 0)
         if corrupt:
             crc ^= 0x8000
-        for byte in b"\xfe" + header + payload + struct.pack("<H", crc):
-            self.write(USART1 + 4, byte)
-            self.write(USART1, 0xE0)
-            self.advance_us(100)  # Close to the 87 us wire time per byte at 115200 8N1.
-            if self.read(USART1) & 0x20:
-                raise AssertionError("firmware did not read USART1 RXNE before the next simulated byte")
+        packet = (b"\xfd" if v2 else b"\xfe") + header + payload + struct.pack("<H", crc)
+        if signature is not None:
+            packet += signature
+        for byte in packet[:len(packet) - truncate]:
+            self.write(self.uart + 4, byte)
+            self.write(self.uart, 0xE0)
+            self.advance_us(100)
+            if self.read(self.uart) & 0x20:
+                raise AssertionError("firmware did not consume the simulated UART byte")
 
     def send_health(self, **kwargs):
         receiver = 1 << 16
         payload = struct.pack("<III", receiver, receiver, receiver) + bytes(19)
         self.send(SYS_STATUS, payload, **kwargs)
 
-    def send_rc(self, ch6, ch12, **kwargs):
+    def send_rc(self, ch6, ch12, *, boot_ms=None, rssi=255, channels_count=18, **kwargs):
+        if boot_ms is None:
+            boot_ms = self.time_us // 1000
         channels = [1499] * 18
         channels[5], channels[11] = ch6, ch12
-        payload = struct.pack("<I18HBB", self.time_us // 1000, *channels, 18, 255)
+        payload = struct.pack("<I18HBB", boot_ms, *channels, channels_count, rssi)
         self.send(RC_CHANNELS, payload, **kwargs)
 
     def outputs(self):
@@ -176,10 +198,13 @@ class F103ButtonAcceptance(unittest.TestCase):
         cls.image = cls.image_path.read_bytes()
 
     def new_board(self):
-        board = Board(self.image)
+        sram = bytearray(Board.ram_size)
+        struct.pack_into("<I", sram, MAILBOX_COMMAND - SRAM, 0xFFFF0001)
+        board = Board(self.image, sram=sram)
         self.assertEqual(board.published_with, [0], "the command must be cleared before publishing magic")
         self.assertEqual(board.read(MAILBOX_MAGIC), MAGIC)
         self.assertEqual(board.outputs(), (STOP, STOP))
+        board.advance(1140)
         return board
 
     def assert_reversal(self, board, released_at_us, hold):
@@ -233,9 +258,10 @@ class F103ButtonAcceptance(unittest.TestCase):
         self.assertEqual(board.outputs(), (STOP, STOP), "pressed heartbeats alone must not arm the mailbox")
         board.hold_key(False, 80)
         board.key_word(True)
-        board.advance(19)
-        self.assertEqual(board.outputs(), (STOP, STOP), "keyboard press must also debounce")
-        board.advance(7)
+        board.advance(21)
+        self.assertEqual(board.outputs(), (STOP, STOP), "a single pressed heartbeat cannot enable drive")
+        board.key_word(True)
+        board.advance(5)
         self.assertEqual(board.outputs(), (FORWARD_25, STOP))
         board.hold_key(True, 320)
         self.assertEqual(board.outputs(), (FORWARD_25, STOP), "changing pressed heartbeats must maintain drive")

@@ -9,9 +9,10 @@
 #define RCC UINT32_C(0x40021000)
 #define AFIO UINT32_C(0x40010000)
 #define PWM_COUNTS 8000u
-#define STACK_TOP UINT32_C(0x20004ff8) /* Last 8 bytes reserved for the SWD button. */
-#define KEY_MAGIC REG(STACK_TOP, 0)
-#define KEY_WORD REG(STACK_TOP, 4)
+#define STACK_TOP UINT32_C(0x20004ff0) /* 8-byte aligned below the SWD mailbox. */
+#define KEY_BOOT REG(STACK_TOP, 4)  /* Firmware only; retained across MCU resets. */
+#define KEY_MAGIC REG(STACK_TOP, 8)
+#define KEY_WORD REG(STACK_TOP, 12) /* Boot generation : sequence : pressed (24:7:1). */
 #if defined(F103_DUAL_INPUTS)
 #define BUTTON_FIRST_PIN 8u
 enum { BUTTON_AXIS = 0, BUTTON_COUNT = 2, BUTTON_MAGIC = 0x38425444 }; /* PB8: CH6; PB9: CH12. */
@@ -20,9 +21,9 @@ enum { BUTTON_AXIS = 0, BUTTON_COUNT = 2, BUTTON_MAGIC = 0x38425444 }; /* PB8: C
 enum { BUTTON_AXIS = F103_PB9_AXIS, BUTTON_COUNT = 1, BUTTON_MAGIC = BUTTON_AXIS == 0 ? 0x36423942 : 0x394b5442 };
 _Static_assert(F103_PB9_AXIS < RC_DRIVE_COUNT && F103_PB9_AXIS >= 0, "invalid PB9 axis");
 #elif defined(F103_CH12_RAM)
-enum { BUTTON_AXIS = 1, BUTTON_COUNT = 1, BUTTON_MAGIC = 0x434b5442 }; /* Distinct mailbox; reset must not drive CH6. */
+enum { BUTTON_AXIS = 1, BUTTON_COUNT = 1, BUTTON_MAGIC = 0x434b3242 }; /* Distinct mailbox; reset must not drive CH6. */
 #else
-enum { BUTTON_AXIS = 0, BUTTON_COUNT = 1, BUTTON_MAGIC = 0x364b5442 };
+enum { BUTTON_AXIS = 0, BUTTON_COUNT = 1, BUTTON_MAGIC = 0x364b3242 };
 #endif
 
 static const MotorPins motor_pins[RC_DRIVE_COUNT] = {
@@ -39,6 +40,8 @@ static void f1_pin(uint32_t gpio, unsigned pin, unsigned mode) {
 static void init_hardware(void) {
     KEY_MAGIC = 0;
     KEY_WORD = 0;
+    const uint32_t boot = (KEY_BOOT + 1u) & 0xffffffu;
+    KEY_BOOT = boot ? boot : 1u; /* Zero never authorizes a cleared command. */
     REG(RCC, 0x18) |= BIT(0) | BIT(2) | BIT(3) | BIT(14); /* AFIO, GPIOA/B, USART1 */
     REG(RCC, 0x1c) |= BIT(0) | BIT(1); /* TIM2 / TIM3 */
     (void)REG(RCC, 0x1c);
@@ -80,39 +83,58 @@ static uint32_t clock_us(uint32_t previous) {
     return previous + (uint16_t)(REG(TIM3, TIM_CNT) - previous);
 }
 
+enum { BUTTON_STABLE_US = 20000 };
+enum HostKey { HOST_DISARMED, HOST_RELEASED, HOST_PENDING, HOST_HELD };
+
 /* All local inputs share the press/release and alternating-direction state machine. */
 typedef struct {
     uint32_t edge_at;
     int8_t demand;
     bool down, armed, next_reverse;
 #ifndef BUTTON_FIRST_PIN
-    uint32_t last_word, last_update;
-    bool host_ready;
+    uint32_t last_word, last_update, host_pressed_at;
+    enum HostKey host;
 #endif
 } BenchButton;
+
+#ifndef BUTTON_FIRST_PIN
+static enum HostKey keyboard_step(BenchButton *key, uint32_t now) {
+    const uint32_t word = KEY_WORD;
+    const bool current = (word >> 8) == KEY_BOOT;
+    if (!current || now - key->last_update >= 250000u) key->host = HOST_DISARMED;
+    if (!current || word == key->last_word) return key->host;
+
+    key->last_word = word;
+    key->last_update = now;
+    if (!(word & 1u)) {
+        key->host = HOST_RELEASED; /* A fresh release is mandatory after boot or host loss. */
+    } else if (key->host == HOST_RELEASED) {
+        key->host = HOST_PENDING;
+        key->host_pressed_at = now;
+    } else if (key->host == HOST_PENDING && now - key->host_pressed_at >= BUTTON_STABLE_US) {
+        key->host = HOST_HELD; /* Only a different pressed heartbeat can confirm the hold. */
+    }
+    return key->host;
+}
+#endif
 
 static int button_step(BenchButton keys[BUTTON_COUNT], unsigned axis, uint32_t now) {
     const unsigned index = axis - BUTTON_AXIS;
     if (index >= BUTTON_COUNT) return 0;
     BenchButton *key = &keys[index];
 #ifdef BUTTON_FIRST_PIN
+    const enum HostKey host = HOST_DISARMED;
     const bool down = (REG(GPIOB, 0x08) & BIT(BUTTON_FIRST_PIN + index)) != 0;
 #else
-    const uint32_t word = KEY_WORD;
-    if (now - key->last_update >= 250000u) key->host_ready = false;
-    if (word != key->last_word) {
-        key->last_word = word;
-        key->last_update = now;
-        if (!(word & 1u)) key->host_ready = true; /* Require release after host loss. */
-    }
-    const bool down = !(REG(GPIOA, 0x08) & BIT(8)) || (key->host_ready && (word & 1u));
+    const enum HostKey host = keyboard_step(key, now);
+    const bool down = !(REG(GPIOA, 0x08) & BIT(8)) || host == HOST_HELD;
 #endif
     if (down != key->down) { key->edge_at = now; key->down = down; }
-    const bool stable = now - key->edge_at >= 20000u;
+    const bool stable = now - key->edge_at >= BUTTON_STABLE_US;
     if (!down) {
         key->demand = 0; /* Do not debounce the stop. */
-        if (stable) key->armed = true;
-    } else if (key->armed && stable) {
+        if (stable && host != HOST_PENDING) key->armed = true;
+    } else if (key->armed && (stable || host == HOST_HELD)) {
         key->armed = false;
         key->demand = key->next_reverse ? -25 : 25;
         key->next_reverse = !key->next_reverse;

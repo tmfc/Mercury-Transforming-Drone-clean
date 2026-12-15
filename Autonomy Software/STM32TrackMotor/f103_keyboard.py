@@ -10,13 +10,14 @@ from contextlib import contextmanager, nullcontext
 from time import monotonic
 
 
-MAGIC_ADDR = 0x20004FF8
+BOOT_ADDR = 0x20004FF4
 COMMAND_ADDR = 0x20004FFC
-MAGIC = 0x364B5442
-CH12_MAGIC = 0x434B5442
+MAGIC = 0x364B3242
+CH12_MAGIC = 0x434B3242
 POLL_MS = 20
 MAX_GAP = 0.050
 NEUTRAL_TIME = 0.050
+PRESS_TIME = 0.020
 
 
 class Mailbox:
@@ -26,16 +27,16 @@ class Mailbox:
         self.last_word = None
 
     def send(self, sample_pressed):
-        magic, previous = struct.unpack("<II", bytes(self.link.read_mem32(MAGIC_ADDR, 8, 0, 0)))
-        if magic != self.magic:
+        boot, magic, previous = struct.unpack("<III", bytes(self.link.read_mem32(BOOT_ADDR, 12, 0, 0)))
+        if magic != self.magic or not 0 < boot <= 0xFFFFFF:
             raise RuntimeError("No matching channel mailbox: check the running image and RC ownership.")
-        if self.last_word is not None and previous != self.last_word:
+        if self.last_word is not None and (boot != self.last_word >> 8 or previous != self.last_word):
             raise RuntimeError("Keyboard mailbox changed (target restarted or another sender wrote it).")
 
-        # Advance from the actual word, including after a host restart. Zero is a boot marker.
-        sequence = ((previous & ~1) + 2) & 0xFFFFFFFF or 2
+        # One aligned write: a reset after the read cannot retag this command for the new boot.
+        sequence = (previous + 2) & 0xFE
         pressed = sample_pressed()
-        word = sequence | int(pressed)
+        word = (boot << 8) | sequence | int(pressed)
         self.link.write_mem32(COMMAND_ADDR, struct.pack("<I", word), 0, 0)
         self.last_word = word
         return pressed
@@ -83,6 +84,7 @@ class Deadman:
 
     def disarm(self):
         self.neutral_since = None
+        self.pressed_since = None
         self.neutral = False
         self.armed = False
 
@@ -96,7 +98,12 @@ class Deadman:
                 self.neutral_since = None
             elif self.neutral_since is not None and now - self.neutral_since >= NEUTRAL_TIME:
                 self.armed = True
-        return self.armed and key_down
+        if not self.armed or not key_down:
+            self.pressed_since = None
+            return False
+        if self.pressed_since is None:
+            self.pressed_since = now
+        return now >= self.pressed_since + PRESS_TIME
 
     def sent(self, now):
         if self.neutral and self.neutral_since is None:
