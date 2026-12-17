@@ -21,7 +21,7 @@
       ],
       "height_mm": null,
       "height_note": "尚无已装配元件的可靠高度。",
-      "source": "PCB Files/Gerber_RatbirdV3-MainModule_PCB_RatbirdV3-MainModule_2026-03-05/Gerber_BoardOutlineLayer.GKO"
+      "source": "Electronics/Gerber_RatbirdV3-MainModule_PCB_RatbirdV3-MainModule_2026-03-05/Gerber_BoardOutlineLayer.GKO"
     },
     {
       "id": "MAIN2",
@@ -38,7 +38,7 @@
       ],
       "height_mm": null,
       "height_note": "尚无已装配元件的可靠高度。",
-      "source": "PCB Files/Gerber_RatbirdV3-MainModule_PCB_RatbirdV3-MainModule_2026-03-05/Gerber_BoardOutlineLayer.GKO"
+      "source": "Electronics/Gerber_RatbirdV3-MainModule_PCB_RatbirdV3-MainModule_2026-03-05/Gerber_BoardOutlineLayer.GKO"
     },
     {
       "id": "ACT1",
@@ -55,7 +55,7 @@
       ],
       "height_mm": null,
       "height_note": "尚无已装配元件的可靠高度。",
-      "source": "PCB Files/Gerber_RatbirdV3-ActuationModule_PCB_RatbirdV3-ActuationModule_2026-03-05/Gerber_BoardOutlineLayer.GKO"
+      "source": "Electronics/Gerber_RatbirdV3-ActuationModule_PCB_RatbirdV3-ActuationModule_2026-03-05/Gerber_BoardOutlineLayer.GKO"
     },
     {
       "id": "PI",
@@ -369,7 +369,7 @@
     "carbon_plates_required": false,
     "load_path": "前后肩座内侧孔排 → 一体式外置连接耳与箱形侧梁 → 承力下舱。",
     "pdf_registration": {
-      "source": "STL Files/Frame Side Blueprint.pdf",
+      "source": "STL/Frame Side Blueprint.pdf",
       "page": 1,
       "method": "读取矢量圆孔中心，并以肩座 STL 测得的 42 mm 孔距标定。",
       "pdf_pattern_centres_points": [
@@ -538,7 +538,7 @@
     "nominal_vertical_motor_to_rail_clearance_mm": 2.1500000000000057,
     "lateral_placement": "X=±109 mm 是新增设计值，向外避让 20.5 mm 电机壳；不是原机横向铰点复原。",
     "reference_registration": {
-      "source": "STL Files/Frame Side Blueprint.pdf + STL Files/Linear Actuator Holder.stl",
+      "source": "STL/Frame Side Blueprint.pdf + STL/Linear Actuator Holder.stl",
       "native_inner_mount_z_mm": [
         -10.804396152496338,
         41.19560432434082

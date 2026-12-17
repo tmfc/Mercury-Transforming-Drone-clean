@@ -3,7 +3,6 @@
 板件轮廓不等于已装配元件与线束的包络。位置以装配坐标系毫米值明确给定，
 重新生成时不需要求解装箱问题。
 """
-from pathlib import Path
 import csv
 import itertools
 import json
@@ -16,15 +15,13 @@ from shapely.geometry import LineString, Polygon, box
 from shapely.ops import polygonize, unary_union
 
 from chassis_interfaces import (
-    INNER_HOLE_Y, MOUNT_Z, RAIL_END, RAIL_INNER_X, SHOULDER_SPACING, connection_report,
+    ROOT, OUT, INNER_HOLE_Y, MOUNT_Z, RAIL_END, RAIL_INNER_X, SHOULDER_SPACING, connection_report,
 )
 from localization import configure_chinese_font
 from actuator_interfaces import (
     EAR_OUTER_Y, EAR_RADIUS, EAR_THICKNESS, PIVOT_X, PIVOT_Z, TAIL_GAP, actuator_report,
 )
 
-ROOT = Path(__file__).resolve().parent.parent
-OUT = Path(__file__).resolve().parent
 PI_DRAWING = "https://pip.raspberrypi.com/documents/RP-008347-DS-1-raspberry-pi-5-mechanical-drawing.pdf"
 CUBE_DRAWING = "https://docs.cubepilot.org/carrier-boards/standard-carrier-board-footprint-and-dimensions"
 RX_SPEC = "https://www.radiolink.com/en/r8xm_specifications"
@@ -82,7 +79,7 @@ def footprints():
     boards = {}
     for module, prefix, expected in [("MainModule", "MAIN", 2),
                                      ("ActuationModule", "ACT", 1)]:
-        paths = sorted((ROOT / "PCB Files").glob(f"*{module}*/Gerber_BoardOutlineLayer.GKO"))
+        paths = sorted((ROOT / "Electronics").glob(f"*{module}*/Gerber_BoardOutlineLayer.GKO"))
         if len(paths) != 1:
             raise ValueError(f"应有一个 {module} 外形文件，实际为：{paths}")
         polys = gerber_outlines(paths[0])
@@ -171,7 +168,7 @@ def bom_coverage():
     mechanical = {"120N Linear Actuator 1.2\"", "8 inch propellers", "BLDC Motor (A2812 2812 900KV)",
                   "CF  30 cm x 30 cm (for frame)", "BLDC Motor 140kv (for driving)"}
     result = []
-    with (ROOT / "Mercury BOM.csv").open(newline="", encoding="utf-8") as stream:
+    with (ROOT / "BOM" / "Mercury BOM.csv").open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
             name = row["Hardware"]
             if name in known:

@@ -12,8 +12,8 @@ import trimesh
 
 from localization import configure_chinese_font
 
-ROOT = Path(__file__).resolve().parent.parent
 OUT = Path(__file__).resolve().parent
+ROOT = OUT.parents[1]  # Mercury-W/CAD/Electronics Bay → Mercury-W
 SHOULDER_SPACING = 252.2
 SHOULDER_Z = 45.0
 INNER_HOLE_Y = SHOULDER_SPACING / 2 - 21.0
@@ -28,7 +28,7 @@ PAD_OUTER_X = 100.6
 def pdf_registration():
     import pymupdf
 
-    with pymupdf.open(ROOT / "STL Files" / "Frame Side Blueprint.pdf") as doc:
+    with pymupdf.open(ROOT / "STL" / "Frame Side Blueprint.pdf") as doc:
         page = doc[0]
         circles = []
         for path in page.get_drawings():
@@ -55,7 +55,7 @@ def pdf_registration():
         distance = float((centers[1][0] - centers[0][0]) * scale_x)
         if abs(distance - SHOULDER_SPACING) > .05:
             raise ValueError(f"PDF 配准结果发生变化，反推间距为：{distance}")
-        return {"source": "STL Files/Frame Side Blueprint.pdf", "page": 1,
+        return {"source": "STL/Frame Side Blueprint.pdf", "page": 1,
                 "method": "读取矢量圆孔中心，并以肩座 STL 测得的 42 mm 孔距标定。",
                 "pdf_pattern_centres_points": [c.tolist() for c in centers],
                 "pdf_pattern_pitch_at_1to1_mm": [(np.ptp(p, axis=0) * 25.4 / 72).tolist() for p in patterns],
@@ -69,7 +69,7 @@ def pdf_registration():
 def measured_shoulders():
     result = []
     for name in ("Front", "Rear"):
-        mesh = trimesh.load(ROOT / "STL Files" / f"ShoulderMount - {name}.stl", force="mesh")
+        mesh = trimesh.load(ROOT / "STL" / f"ShoulderMount - {name}.stl", force="mesh")
         sides = []
         for x in (-89, 89):
             section = mesh.section(plane_origin=[x, 0, 0], plane_normal=[1, 0, 0])
@@ -94,7 +94,7 @@ def aligned_shoulders():
                                       measured_shoulders()):
         centers = np.array(measured["side_patterns"][0]["original_yz_centres_mm"])
         original_y, original_z = np.round(centers.mean(axis=0), 1)
-        mesh = trimesh.load(ROOT / "STL Files" / measured["part"], force="mesh")
+        mesh = trimesh.load(ROOT / "STL" / measured["part"], force="mesh")
         mesh.apply_translation([0, target_y - original_y, SHOULDER_Z - original_z])
         # 原始孔背筋会与普通螺母干涉，需增加侧向送入的六角螺母槽，
         # 不能假设螺母可以直接压在原筋板上拧紧。
@@ -237,7 +237,7 @@ def render_pdf_registration():
     configure_chinese_font()
 
     registration = pdf_registration()
-    with pymupdf.open(ROOT / "STL Files" / "Frame Side Blueprint.pdf") as doc:
+    with pymupdf.open(ROOT / "STL" / "Frame Side Blueprint.pdf") as doc:
         pix = doc[0].get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5))
         image = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
     fig, ax = plt.subplots(figsize=(14, 9))

@@ -1,6 +1,6 @@
-# PX4 UART4 → STM32：CH6 / CH12 双路减速电机台架指南
+# MT-01 · PX4 UART4 → STM32：CH6 / CH12 双路减速电机台架指南
 
-本指南对应 MicoAir H743 V2（本次读回 **PX4 1.14.3**）、正点原子 M144Z-M4 Mini Board（STM32F407ZGT6）和 JIS-GM144-1408A（铭牌 DC 14.4 V）无刷减速电机。STM32 固件独立运行，不替换原项目的 ESP32-S3 执行板。旧的 USB 串口点动和电机特性见[单电机台架记录](../../STM32-Motor-Control.md)。
+本指南对应 MicoAir H743 V2（本次读回 **PX4 1.14.3**）、正点原子 M144Z-M4 Mini Board（STM32F407ZGT6）和 JIS-GM144-1408A（铭牌 DC 14.4 V）无刷减速电机。STM32 固件独立运行，不替换原项目的 ESP32-S3 执行板。旧的 USB 串口点动和电机特性见[单电机台架记录](../../Docs/STM32-Motor-Control.md)。
 
 **F407 和 F103 均使用原版 PX4 的 `RC_CHANNELS` 和 `SYS_STATUS`，无需修改飞控固件。** 以下历史台架结果不代表新版已在实机验证。首次联调先断开电机电源。
 
@@ -65,10 +65,10 @@ PX4 1.14.3 的 [`RC_CHANNELS`](https://github.com/PX4/PX4-Autopilot/blob/v1.14.3
 在仓库根目录使用 ARM GNU 工具链构建：
 
 ```sh
-make -C 'Autonomy Software/STM32TrackMotor'
+make -C 'Mercury-T/Firmware/STM32'
 ```
 
-产物是 `Autonomy Software/STM32TrackMotor/build/track-motor.bin`。断开所有电机电源，在 STM32 ROM 烧录模式经板载 USB UART 写入 `0x08000000`，只擦除镜像所在的 Flash 扇区 0。写入后回读比对，将 `BOOT0` 恢复为 `0` 并复位。本次实际使用 Cortex-M4 Clang/LLD 构建、`stm32loader` 烧录，扇区 0 回读校验通过。
+产物是 `Mercury-T/Firmware/STM32/build/track-motor.bin`。断开所有电机电源，在 STM32 ROM 烧录模式经板载 USB UART 写入 `0x08000000`，只擦除镜像所在的 Flash 扇区 0。写入后回读比对，将 `BOOT0` 恢复为 `0` 并复位。本次实际使用 Cortex-M4 Clang/LLD 构建、`stm32loader` 烧录，扇区 0 回读校验通过。
 
 1. **先不接电机电源。** 黑表笔接 STM32 `GND`，先用直流档测板上的 `3.3V` 确认量程和共地。复位后两路至少停机 1.1 秒，期间不累计解锁样本。之后 CH6 和 CH12 各自回中至少 2 秒，`PB11` 与 `PC0` 都应约为 `0 V`。失联前的重复样本不计入重新解锁；飞控时间戳倒退会停机，需重新取得健康状态和三帧新中位。待机转运行前，最后一次 PWM 更新后至少等待 3 ms 再使能。
 2. 只推 CH6，确认 `PB11` 约 `3.3 V` 且 `PC0` 仍约 `0 V`；CH6 回中，`PB11` 应降到约 `0 V`。只推 CH12，确认 `PC0` 约 `3.3 V` 且 `PB11` 仍约 `0 V`；CH12 回中，`PC0` 应降到约 `0 V`。再在电机端的 `BRK` 线上复核对应电平，避免量错排针或只验证到板端。
@@ -89,7 +89,7 @@ make -C 'Autonomy Software/STM32TrackMotor'
 
 ## F407 独立测 L298N A 通道（仅万用表，不接电机）
 
-这是单独的固件，不接飞控，不驱动履带或 B 通道。`make -C 'Autonomy Software/STM32TrackMotor' l298n-meter` 生成 `build/l298n-meter.bin`（位于该工程目录内）；默认构建仍是履带固件。先断开驱动器电源，再将测试镜像烧录到 `0x08000000`；这会替换板上原程序，恢复履带功能需重新烧录 `track-motor.bin`。
+这是单独的固件，不接飞控，不驱动履带或 B 通道。`make -C 'Mercury-T/Firmware/STM32' l298n-meter` 生成 `build/l298n-meter.bin`（位于该工程目录内）；默认构建仍是履带固件。先断开驱动器电源，再将测试镜像烧录到 `0x08000000`；这会替换板上原程序，恢复履带功能需重新烧录 `track-motor.bin`。
 
 按 M144Z-M4 官方原理图第 2 页的 JP1：`PF6/21 → ENA`、`PF7/22 → IN1`、`PF8/19 → IN2`、`GND/1 → GND`。测试线不能与旧电机控制线共用同一排针。拔掉 ENA 跳帽，只接 ENA 信号针，建议在模块端用 10 kΩ 将 ENA 下拉到 GND。F407 从 USB UART 供电，模块按其规格单独供电，不向 STM32 回送电源。
 

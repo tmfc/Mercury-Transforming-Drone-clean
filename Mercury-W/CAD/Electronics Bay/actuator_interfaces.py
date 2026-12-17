@@ -47,7 +47,7 @@ def actuator_registration():
     """以原底座内侧 52 mm 孔对和碳板中部孔对反推尾铰点高度。"""
     import pymupdf
 
-    holder = trimesh.load(ROOT / "STL Files" / "Linear Actuator Holder.stl", force="mesh")
+    holder = trimesh.load(ROOT / "STL" / "Linear Actuator Holder.stl", force="mesh")
     section = holder.section(plane_origin=[0, -2, 0], plane_normal=[0, 1, 0])
     holes = []
     for loop in section.discrete:
@@ -65,7 +65,7 @@ def actuator_registration():
     mid = shoulder_centres.mean(0)
     scale = 42 / np.mean(np.array(reference["pdf_pattern_pitch_at_1to1_mm"])[:, 0]) * 25.4 / 72
     circles = []
-    with pymupdf.open(ROOT / "STL Files" / "Frame Side Blueprint.pdf") as doc:
+    with pymupdf.open(ROOT / "STL" / "Frame Side Blueprint.pdf") as doc:
         for path in doc[0].get_drawings():
             r = path["rect"]
             if (len(path["items"]) == 4 and all(item[0] == "c" for item in path["items"])
@@ -86,7 +86,7 @@ def actuator_registration():
     if abs(recovered_z - PIVOT_Z) > .1 or abs(recovered_y) > .05:
         raise ValueError("推杆底座反推基准发生变化，需要重新配准")
     return {
-        "source": "STL Files/Frame Side Blueprint.pdf + STL Files/Linear Actuator Holder.stl",
+        "source": "STL/Frame Side Blueprint.pdf + STL/Linear Actuator Holder.stl",
         "native_inner_mount_z_mm": native_z.tolist(),
         "pdf_hole_centres_points": pair.tolist(),
         "pdf_hole_pitch_mm": float(np.ptp(pair[:, 1]) * scale),
